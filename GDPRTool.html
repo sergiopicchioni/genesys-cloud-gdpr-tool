@@ -1,0 +1,260 @@
+<!--v1.2-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link type="text/css" rel="stylesheet" href="./style.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://sdk-cdn.mypurecloud.com https://*.mypurecloud.ie https://*.mypurecloud.de https://*.mypurecloud.com https://*.pure.cloud; connect-src 'self' https://*.mypurecloud.ie https://*.mypurecloud.de https://*.mypurecloud.com https://*.pure.cloud; style-src 'self' 'unsafe-inline'; frame-ancestors https://*.mypurecloud.ie https://*.mypurecloud.de https://*.mypurecloud.com https://*.pure.cloud;">
+    <title>GDPR Request Tool</title>
+</head>
+<body>
+    <div id="loadingOverlay" class="loading-overlay">
+        <div class="spinner"></div>
+    </div>
+
+    <div id="app" class="hidden">
+        <div class="app-header">
+            <div class="app-title">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/></svg>
+                <span data-i18n="app.title">GDPR Request Tool</span>
+            </div>
+        </div>
+
+        <div class="app-container">
+            <div id="alertContainer"></div>
+
+            <!-- Search card -->
+            <div class="card">
+                <div class="card-header" data-i18n="search.title">Search Data Subject</div>
+                <div class="alert alert-info">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
+                    <div>
+                        <strong data-i18n="search.info.title">Information:</strong>
+                        <span data-i18n="search.info.text">Enter email, phone number, external contact ID, or any identifier to search for the data subject.</span>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label required" data-i18n="search.type.label">Search Type</label>
+                    <select id="searchType" class="form-select">
+                        <option value="PHONE" data-i18n="search.type.phone">Phone</option>
+                        <option value="EMAIL" data-i18n="search.type.email">Email</option>
+                        <option value="NAME" data-i18n="search.type.name">Name</option>
+                        <option value="ADDRESS" data-i18n="search.type.address">Address</option>
+                        <option value="TWITTER" data-i18n="search.type.twitter">Twitter</option>
+                        <option value="INSTAGRAM" data-i18n="search.type.instagram">Instagram</option>
+                        <option value="FACEBOOK" data-i18n="search.type.facebook">Facebook</option>
+                        <option value="APPLE_MESSAGES" data-i18n="search.type.applemessages">Apple Messages</option>
+                        <option value="EXTERNAL_ID" data-i18n="search.type.externalid">External ID</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label required" data-i18n="search.input.label">Search Term</label>
+                    <input 
+                        type="text" 
+                        id="searchTerm" 
+                        class="form-input" 
+                        placeholder="email@example.com, +39123456789, externalId..."
+                        data-i18n-placeholder="search.input.placeholder"
+                    />
+                </div>
+
+                <button class="btn btn-primary" id="searchBtn" onclick="searchSubject()">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                    <span data-i18n="search.button">Search Subject</span>
+                </button>
+            </div>
+
+            <!-- Subjects (collapsible) -->
+            <div id="subjectsCard" class="card collapsible-card hidden">
+                <div class="card-header collapsible-header" onclick="toggleCard('subjectsCard')">
+                    <span data-i18n="subjects.title">Found Subjects</span>
+                    <span class="collapse-icon" id="subjectsCardIcon">−</span>
+                </div>
+                <div class="card-body" id="subjectsCardBody">
+                    <div id="subjectsList"></div>
+                </div>
+            </div>
+
+            <!-- Create request (collapsible) -->
+            <div id="requestCard" class="card collapsible-card hidden">
+                <div class="card-header collapsible-header" onclick="toggleCard('requestCard')">
+                    <span data-i18n="request.title">Create GDPR Request</span>
+                    <span class="collapse-icon" id="requestCardIcon">−</span>
+                </div>
+                <div class="card-body" id="requestCardBody">
+                    <div class="alert alert-warning">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
+                        <div>
+                            <strong data-i18n="request.warning.title">Warning:</strong>
+                            <span data-i18n="request.warning.text">DELETE operations are irreversible. Ensure you have verified the subject identity before proceeding.</span>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" data-i18n="request.subject.label">Selected Subject</label>
+                        <input type="text" id="selectedSubject" class="form-input" disabled />
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label required" data-i18n="request.type.label">Request Type</label>
+                        <select id="requestType" class="form-select" onchange="onRequestTypeChange()">
+                            <option value="ACCESS" data-i18n="request.type.access">Access - Right to Access (Art. 15)</option>
+                            <option value="EXPORT" data-i18n="request.type.export">Export - Full Data Export</option>
+                            <option value="UPDATE" data-i18n="request.type.update">Update - Right to Rectification (Art. 16)</option>
+                            <option value="DELETE" data-i18n="request.type.delete">Delete - Right to Erasure (Art. 17)</option>
+                        </select>
+                    </div>
+
+                    <div id="updateFields" class="hidden">
+                        <div class="form-group">
+                            <label class="form-label required" data-i18n="request.update.type.label">Update Type</label>
+                            <select id="updateType" class="form-select">
+                                <option value="EMAIL">Email</option>
+                                <option value="PHONE">Phone</option>
+                                <option value="NAME">Name</option>
+                                <option value="ADDRESS">Address</option>
+                                <option value="TWITTER">Twitter Handle</option>
+                                <option value="INSTAGRAM">Instagram</option>
+                                <option value="FACEBOOK">Facebook ID</option>
+                                <option value="APPLE_MESSAGES">Apple Messages</option>
+                                <option value="EXTERNAL_ID">External ID</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="form-label required" data-i18n="request.update.existing.label">Existing Value</label>
+                            <input type="text" id="existingValue" class="form-input" placeholder="old@example.com" />
+                        </div>
+
+                        <div class="form-group">
+                            <label class="form-label required" data-i18n="request.update.new.label">New Value</label>
+                            <input type="text" id="newValue" class="form-input" placeholder="new@example.com" />
+                        </div>
+                    </div>
+
+                    <button class="btn btn-primary" id="createRequestBtn" onclick="createRequest()">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+                        <span data-i18n="request.button">Create Request</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Lookup by ID -->
+            <div class="card" id="requestLookupCard">
+                <div class="card-header" data-i18n="lookup.title">Lookup GDPR Request by ID</div>
+                <div class="form-group">
+                    <label class="form-label" data-i18n="lookup.id.label">Request ID</label>
+                    <input type="text" id="lookupRequestId" class="form-input"
+                           placeholder="b7d4c9c4-..." data-i18n-placeholder="lookup.id.placeholder" />
+                </div>
+                <button class="btn btn-primary" onclick="lookupRequestById()">
+                    <span data-i18n="lookup.button">Get Request</span>
+                </button>
+            </div>
+
+            <!-- Requests list (collapsible) -->
+            <div id="requestsCard" class="card collapsible-card">
+                <div class="card-header collapsible-header" onclick="toggleCard('requestsCard')">
+                    <span data-i18n="history.title">Recent Requests</span>
+                    <span class="collapse-icon" id="requestsCardIcon">−</span>
+                </div>
+                <div class="card-body" id="requestsCardBody">
+                    <div style="margin-bottom: 12px; display: flex; gap: 8px; align-items: center;">
+                        <button class="btn btn-secondary" onclick="loadAllRequests()">
+                            <span data-i18n="history.load">Load GDPR Requests</span>
+                        </button>
+
+                        <select id="requestTypeFilter" class="form-select" style="max-width: 220px;" onchange="onRequestTypeFilterChange()">
+                            <option value="ALL" data-i18n="history.filter.type.all">All types</option>
+                            <option value="GDPR_EXPORT" data-i18n="history.filter.type.export">Export / Access</option>
+                            <option value="GDPR_UPDATE" data-i18n="history.filter.type.update">Update / Rectification</option>
+                            <option value="GDPR_DELETE" data-i18n="history.filter.type.delete">Delete / Erasure</option>
+                        </select>
+
+                        <select id="requestStatusFilter" class="form-select" style="max-width: 180px;" onchange="onRequestStatusFilterChange()">
+                            <option value="ALL" data-i18n="history.filter.status.all">All status</option>
+                            <option value="PENDING" data-i18n="history.filter.status.pending">Pending</option>
+                            <option value="COMPLETED" data-i18n="history.filter.status.completed">Completed</option>
+                            <option value="FAILED" data-i18n="history.filter.status.failed">Failed</option>
+                        </select>
+
+                        <div style="margin-left: auto; display: flex; gap: 4px; align-items: center;">
+                            <button id="prevPageBtn" class="btn btn-secondary btn-sm" onclick="prevRequestsPage()">
+                                &laquo; <span data-i18n="history.page.prev">Prev</span>
+                            </button>
+                            <span id="requestsPageLabel" style="font-size: 12px;">Page 1</span>
+                            <button id="nextPageBtn" class="btn btn-secondary btn-sm" onclick="nextRequestsPage()">
+                                <span data-i18n="history.page.next">Next</span> &raquo;
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="table-container">
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th data-i18n="history.table.id">Request ID</th>
+                                    <th data-i18n="history.table.type">Type</th>
+                                    <th data-i18n="history.table.subject">Subject</th>
+                                    <th data-i18n="history.table.status">Status</th>
+                                    <th data-i18n="history.table.created">Created</th>
+                                    <th data-i18n="history.table.actions">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="requestsTable">
+                                <tr>
+                                    <td colspan="6" style="text-align: center; color: var(--gc-text-muted);" data-i18n="history.empty">No requests yet. Search for a subject and create a request.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Request details (collapsible) -->
+    <div id="requestDetailCard" class="card collapsible-card hidden">
+        <div class="card-header collapsible-header" onclick="toggleCard('requestDetailCard')">
+            <span data-i18n="detail.title">Request Details</span>
+            <span class="collapse-icon" id="requestDetailCardIcon">−</span>
+        </div>
+        <div class="card-body" id="requestDetailBody">
+            <div class="form-group">
+                <label class="form-label" data-i18n="detail.id.label">Request ID</label>
+                <div id="detail-id" style="font-family: monospace; font-size: 12px;"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label" data-i18n="detail.type.label">Type</label>
+                <div id="detail-type"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label" data-i18n="detail.searchTerm.label">Search Term</label>
+                <div id="detail-searchTerm" style="font-family: monospace; font-size: 12px;"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label" data-i18n="detail.status.label">Status</label>
+                <div id="detail-status"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label" data-i18n="detail.submitted.label">Submitted</label>
+                <div id="detail-submitted"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label" data-i18n="detail.completed.label">Completed</label>
+                <div id="detail-completed"></div>
+            </div>
+            <div class="form-group">
+                <label class="form-label" data-i18n="detail.rawjson.label">Raw JSON</label>
+                <pre id="requestDetailContent" style="font-size: 12px; background: #f5f5f5; padding: 12px; border-radius: 4px; max-height: 260px; overflow: auto;"></pre>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://sdk-cdn.mypurecloud.com/client-apps/2.6.3/purecloud-client-app-sdk-de77761d.min.js"></script>
+    <script src="GDPRTool.js"></script>
+</body>
+</html>
