@@ -1,5 +1,5 @@
 const VERSION = "1.2";
-const DEFAULT_OAUTH_CLIENT_ID = '447b6d75-36ba-4337-a5d3-3ee04e0e9d2f';
+const DEFAULT_OAUTH_CLIENT_ID = '3f58b8d4-f9e5-4107-a51b-84f8cc913af3';
 let oauthClientId = DEFAULT_OAUTH_CLIENT_ID;
 
 const translations = {
@@ -648,14 +648,92 @@ function clearStoredToken() {
     } catch (e) {}
 }
 
-function buildAuthUrl() {
+function getPkceStorageKey() {
+    return `gc_gdpr_pkce_${gcEnvironment}`;
+}
+
+function base64UrlEncode(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary)
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+}
+
+function generateRandomBase64Url(byteLength = 32) {
+    const bytes = new Uint8Array(byteLength);
+    window.crypto.getRandomValues(bytes);
+    return base64UrlEncode(bytes);
+}
+
+async function generateCodeChallenge(codeVerifier) {
+    const data = new TextEncoder().encode(codeVerifier);
+    const digest = await window.crypto.subtle.digest('SHA-256', data);
+    return base64UrlEncode(new Uint8Array(digest));
+}
+
+async function buildAuthUrl() {
     const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    const codeVerifier = generateRandomBase64Url(64);
+    const state = generateRandomBase64Url(24);
+    const codeChallenge = await generateCodeChallenge(codeVerifier);
+
+    sessionStorage.setItem(getPkceStorageKey(), JSON.stringify({
+        codeVerifier,
+        state
+    }));
+
     const authUrl = new URL(`https://login.${gcEnvironment}/oauth/authorize`);
-    authUrl.searchParams.set('response_type', 'token');
+    authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('client_id', oauthClientId);
     authUrl.searchParams.set('redirect_uri', redirectUri);
-    authUrl.searchParams.set('state', 'gdpr-tool');
+    authUrl.searchParams.set('code_challenge', codeChallenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    authUrl.searchParams.set('state', state);
     return authUrl;
+}
+
+async function exchangeCodeForToken(code, returnedState) {
+    const rawPkce = sessionStorage.getItem(getPkceStorageKey());
+    sessionStorage.removeItem(getPkceStorageKey());
+
+    if (!rawPkce) {
+        throw new Error('Missing PKCE session state. Please retry login.');
+    }
+
+    const { codeVerifier, state } = JSON.parse(rawPkce);
+    if (!codeVerifier || (state && returnedState && state !== returnedState)) {
+        throw new Error('Invalid OAuth state parameter.');
+    }
+
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    const body = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        client_id: oauthClientId,
+        code_verifier: codeVerifier
+    });
+
+    const response = await fetch(`https://login.${gcEnvironment}/oauth/token`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: body.toString()
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.access_token) {
+        throw new Error(data.error_description || data.error || `Token exchange failed (${response.status})`);
+    }
+
+    accessToken = data.access_token;
+    storeToken(data.access_token, data.expires_in);
+    return data.access_token;
 }
 
 let oauthMessageListenerAttached = false;
@@ -689,10 +767,9 @@ function startPopupAuth(authUrl) {
                 showInitError(data.errorDescription || data.error);
                 return;
             }
-            if (data.accessToken) {
-                accessToken = data.accessToken;
-                storeToken(data.accessToken, data.expiresIn);
+            if (data.code) {
                 try {
+                    await exchangeCodeForToken(data.code, data.state);
                     await finishAppBootstrap();
                 } catch (err) {
                     showInitError(err.message);
@@ -719,7 +796,7 @@ function showInitError(message) {
         <div style="text-align: center; padding: 16px;">
             <div style="color: var(--gc-error); font-size: 18px; font-weight: 600; margin-bottom: 12px;">${escapeHtml(t('alert.error'))}</div>
             <div style="color: var(--gc-text-secondary);">Failed to initialize app: ${escapeHtml(message)}</div>
-            <div style="margin-top: 16px; font-size: 12px; color: var(--gc-text-muted);">Please ensure the app has a valid OAuth Implicit client configured.</div>
+            <div style="margin-top: 16px; font-size: 12px; color: var(--gc-text-muted);">Please ensure the app has a valid OAuth PKCE client configured.</div>
         </div>
     `;
 }
@@ -738,7 +815,7 @@ async function finishAppBootstrap() {
     });
 
     if (!accessToken) {
-        throw new Error('Access token not available after implicit grant.');
+        throw new Error('Access token not available after PKCE authorization.');
     }
 
     document.getElementById('loadingOverlay').classList.add('hidden');
@@ -750,34 +827,26 @@ async function finishAppBootstrap() {
 async function initializeApp() {
     try {
         const url = new URL(window.location.href);
-        const hash = url.hash || '';
-        let tokenFromHash = null;
-        let expiresInFromHash = null;
-        let errorFromHash = null;
-        let errorDescFromHash = null;
+        const urlParams = url.searchParams;
 
-        if (hash.startsWith('#')) {
-            const params = new URLSearchParams(hash.substring(1));
-            tokenFromHash = params.get('access_token');
-            expiresInFromHash = params.get('expires_in');
-            errorFromHash = params.get('error');
-            errorDescFromHash = params.get('error_description');
-        }
+        const codeFromQuery = urlParams.get('code');
+        const stateFromQuery = urlParams.get('state');
+        const errorFromQuery = urlParams.get('error');
+        const errorDescFromQuery = urlParams.get('error_description');
 
-        // If running inside the OAuth popup, pass result back to opener and close
-        if (window.opener && !window.opener.closed && (tokenFromHash || errorFromHash)) {
+        // If running inside the OAuth popup, pass authorization code back to opener and close
+        if (window.opener && !window.opener.closed && (codeFromQuery || errorFromQuery)) {
             window.opener.postMessage({
                 type: 'GC_OAUTH_RESULT',
-                accessToken: tokenFromHash,
-                expiresIn: expiresInFromHash,
-                error: errorFromHash,
-                errorDescription: errorDescFromHash
+                code: codeFromQuery,
+                state: stateFromQuery,
+                error: errorFromQuery,
+                errorDescription: errorDescFromQuery
             }, window.location.origin);
             window.close();
             return;
         }
 
-        const urlParams = url.searchParams;
         const envParam = urlParams.get('pcEnvironment') || urlParams.get('environment');
         if (envParam) {
             gcEnvironment = envParam.replace(/^https?:\/\//i, '').replace(/^(apps|login|api)\./i, '').trim() || 'mypurecloud.ie';
@@ -796,17 +865,21 @@ async function initializeApp() {
         }
         setLanguage(currentLang);
 
-        if (tokenFromHash) {
-            accessToken = tokenFromHash;
-            storeToken(tokenFromHash, expiresInFromHash);
-            url.hash = '';
+        if (errorFromQuery) {
+            throw new Error(errorDescFromQuery || errorFromQuery);
+        }
+
+        if (codeFromQuery) {
+            url.searchParams.delete('code');
+            url.searchParams.delete('state');
             window.history.replaceState(null, document.title, url.toString());
+            await exchangeCodeForToken(codeFromQuery, stateFromQuery);
         } else if (!accessToken) {
             accessToken = getStoredToken();
         }
 
         if (!accessToken) {
-            const authUrl = buildAuthUrl();
+            const authUrl = await buildAuthUrl();
             if (window.self !== window.top) {
                 // Inside Genesys Cloud iframe: login.mypurecloud.* blocks framing (frame-ancestors 'none'),
                 // so we authenticate via popup instead of redirecting the iframe.
