@@ -615,130 +615,18 @@ function updateRequestsTable() {
     }).join('');
 }
 
-function getTokenStorageKey() {
-    return `gc_gdpr_token_${gcEnvironment}`;
-}
-
-function getStoredToken() {
-    try {
-        const raw = sessionStorage.getItem(getTokenStorageKey());
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.token && (!parsed.expiresAt || parsed.expiresAt > Date.now() + 60000)) {
-            return parsed.token;
-        }
-        sessionStorage.removeItem(getTokenStorageKey());
-    } catch (e) {}
-    return null;
-}
-
-function storeToken(token, expiresInSeconds) {
-    try {
-        const ttlMs = (Number(expiresInSeconds) || 3600) * 1000;
-        sessionStorage.setItem(getTokenStorageKey(), JSON.stringify({
-            token,
-            expiresAt: Date.now() + ttlMs
-        }));
-    } catch (e) {}
-}
+// Shared OAuth PKCE via GCAuth (supports ?clientId=...&region=... in URL)
+const gcAuthClient = window.GCAuth.createClient({
+    appKey: 'gdpr',
+    defaultClientId: DEFAULT_OAUTH_CLIENT_ID,
+    defaultRegion: 'mypurecloud.ie'
+});
 
 function clearStoredToken() {
-    try {
-        sessionStorage.removeItem(getTokenStorageKey());
-    } catch (e) {}
+    gcAuthClient.clearToken();
 }
 
-function getPkceStorageKey() {
-    return `gc_gdpr_pkce_${gcEnvironment}`;
-}
-
-function base64UrlEncode(bytes) {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary)
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
-}
-
-function generateRandomBase64Url(byteLength = 32) {
-    const bytes = new Uint8Array(byteLength);
-    window.crypto.getRandomValues(bytes);
-    return base64UrlEncode(bytes);
-}
-
-async function generateCodeChallenge(codeVerifier) {
-    const data = new TextEncoder().encode(codeVerifier);
-    const digest = await window.crypto.subtle.digest('SHA-256', data);
-    return base64UrlEncode(new Uint8Array(digest));
-}
-
-async function buildAuthUrl() {
-    const redirectUri = `${window.location.origin}${window.location.pathname}`;
-    const codeVerifier = generateRandomBase64Url(64);
-    const state = generateRandomBase64Url(24);
-    const codeChallenge = await generateCodeChallenge(codeVerifier);
-
-    sessionStorage.setItem(getPkceStorageKey(), JSON.stringify({
-        codeVerifier,
-        state
-    }));
-
-    const authUrl = new URL(`https://login.${gcEnvironment}/oauth/authorize`);
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set('client_id', oauthClientId);
-    authUrl.searchParams.set('redirect_uri', redirectUri);
-    authUrl.searchParams.set('code_challenge', codeChallenge);
-    authUrl.searchParams.set('code_challenge_method', 'S256');
-    authUrl.searchParams.set('state', state);
-    return authUrl;
-}
-
-async function exchangeCodeForToken(code, returnedState) {
-    const rawPkce = sessionStorage.getItem(getPkceStorageKey());
-    sessionStorage.removeItem(getPkceStorageKey());
-
-    if (!rawPkce) {
-        throw new Error('Missing PKCE session state. Please retry login.');
-    }
-
-    const { codeVerifier, state } = JSON.parse(rawPkce);
-    if (!codeVerifier || (state && returnedState && state !== returnedState)) {
-        throw new Error('Invalid OAuth state parameter.');
-    }
-
-    const redirectUri = `${window.location.origin}${window.location.pathname}`;
-    const body = new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: redirectUri,
-        client_id: oauthClientId,
-        code_verifier: codeVerifier
-    });
-
-    const response = await fetch(`https://login.${gcEnvironment}/oauth/token`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/x-www-form-urlencoded'
-        },
-        body: body.toString()
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.access_token) {
-        throw new Error(data.error_description || data.error || `Token exchange failed (${response.status})`);
-    }
-
-    accessToken = data.access_token;
-    storeToken(data.access_token, data.expires_in);
-    return data.access_token;
-}
-
-let oauthMessageListenerAttached = false;
-
-function showIframeAuthPrompt(authUrl, popupBlocked = false) {
+function showIframeAuthPrompt(popupBlocked = false) {
     const overlay = document.getElementById('loadingOverlay');
     overlay.classList.remove('hidden');
     overlay.innerHTML = `
@@ -751,41 +639,20 @@ function showIframeAuthPrompt(authUrl, popupBlocked = false) {
         </div>
     `;
     document.getElementById('oauthSignInBtn').addEventListener('click', () => {
-        startPopupAuth(authUrl);
+        startPopupAuth();
     });
 }
 
-function startPopupAuth(authUrl) {
-    if (!oauthMessageListenerAttached) {
-        oauthMessageListenerAttached = true;
-        window.addEventListener('message', async (event) => {
-            if (event.origin !== window.location.origin) return;
-            const data = event.data;
-            if (!data || data.type !== 'GC_OAUTH_RESULT') return;
-
-            if (data.error) {
-                showInitError(data.errorDescription || data.error);
-                return;
-            }
-            if (data.code) {
-                try {
-                    await exchangeCodeForToken(data.code, data.state);
-                    await finishAppBootstrap();
-                } catch (err) {
-                    showInitError(err.message);
-                }
-            }
-        });
-    }
-
-    const popup = window.open(
-        authUrl.toString(),
-        'gc_gdpr_oauth',
-        'width=520,height=680,menubar=no,toolbar=no,location=yes,status=no'
-    );
-
-    if (!popup || popup.closed) {
-        showIframeAuthPrompt(authUrl, true);
+async function startPopupAuth() {
+    try {
+        accessToken = await gcAuthClient.loginWithPopup();
+        await finishAppBootstrap();
+    } catch (err) {
+        if (String(err.message).toLowerCase().includes('popup')) {
+            showIframeAuthPrompt(true);
+        } else {
+            showInitError(err.message);
+        }
     }
 }
 
@@ -796,7 +663,7 @@ function showInitError(message) {
         <div style="text-align: center; padding: 16px;">
             <div style="color: var(--gc-error); font-size: 18px; font-weight: 600; margin-bottom: 12px;">${escapeHtml(t('alert.error'))}</div>
             <div style="color: var(--gc-text-secondary);">Failed to initialize app: ${escapeHtml(message)}</div>
-            <div style="margin-top: 16px; font-size: 12px; color: var(--gc-text-muted);">Please ensure the app has a valid OAuth PKCE client configured.</div>
+            <div style="margin-top: 16px; font-size: 12px; color: var(--gc-text-muted);">Please ensure the app has a valid OAuth PKCE client configured (?clientId=...).</div>
         </div>
     `;
 }
@@ -826,35 +693,22 @@ async function finishAppBootstrap() {
 
 async function initializeApp() {
     try {
-        const url = new URL(window.location.href);
-        const urlParams = url.searchParams;
-
-        const codeFromQuery = urlParams.get('code');
-        const stateFromQuery = urlParams.get('state');
-        const errorFromQuery = urlParams.get('error');
-        const errorDescFromQuery = urlParams.get('error_description');
-
-        // If running inside the OAuth popup, pass authorization code back to opener and close
-        if (window.opener && !window.opener.closed && (codeFromQuery || errorFromQuery)) {
-            window.opener.postMessage({
-                type: 'GC_OAUTH_RESULT',
-                code: codeFromQuery,
-                state: stateFromQuery,
-                error: errorFromQuery,
-                errorDescription: errorDescFromQuery
-            }, window.location.origin);
-            window.close();
-            return;
-        }
-
-        const envParam = urlParams.get('pcEnvironment') || urlParams.get('environment');
+        const urlParams = new URLSearchParams(window.location.search);
+        const envParam = urlParams.get('pcEnvironment') || urlParams.get('environment') || urlParams.get('region');
         if (envParam) {
-            gcEnvironment = envParam.replace(/^https?:\/\//i, '').replace(/^(apps|login|api)\./i, '').trim() || 'mypurecloud.ie';
+            const cleanEnv = envParam.replace(/^https?:\/\//i, '').replace(/^(apps|login|api)\./i, '').trim() || 'mypurecloud.ie';
+            gcAuthClient.setConfig({ region: cleanEnv });
         }
-        const clientIdParam = urlParams.get('clientId');
-        if (clientIdParam) {
-            oauthClientId = clientIdParam.trim();
+
+        const cbResult = await gcAuthClient.handleCallback();
+        if (cbResult.handled) {
+            if (cbResult.isPopup) return;
+            if (cbResult.error) throw new Error(cbResult.error);
         }
+
+        const cfg = gcAuthClient.getConfig();
+        gcEnvironment = cfg.region || 'mypurecloud.ie';
+        oauthClientId = cfg.clientId || DEFAULT_OAUTH_CLIENT_ID;
 
         const langParam = urlParams.get('gcLangTag') || urlParams.get('language');
         if (langParam) {
@@ -865,29 +719,15 @@ async function initializeApp() {
         }
         setLanguage(currentLang);
 
-        if (errorFromQuery) {
-            throw new Error(errorDescFromQuery || errorFromQuery);
-        }
-
-        if (codeFromQuery) {
-            url.searchParams.delete('code');
-            url.searchParams.delete('state');
-            window.history.replaceState(null, document.title, url.toString());
-            await exchangeCodeForToken(codeFromQuery, stateFromQuery);
-        } else if (!accessToken) {
-            accessToken = getStoredToken();
-        }
+        accessToken = gcAuthClient.getToken();
 
         if (!accessToken) {
-            const authUrl = await buildAuthUrl();
             if (window.self !== window.top) {
-                // Inside Genesys Cloud iframe: login.mypurecloud.* blocks framing (frame-ancestors 'none'),
-                // so we authenticate via popup instead of redirecting the iframe.
-                showIframeAuthPrompt(authUrl, false);
-                startPopupAuth(authUrl);
+                showIframeAuthPrompt(false);
+                startPopupAuth();
                 return;
             }
-            window.location.href = authUrl.toString();
+            await gcAuthClient.loginWithRedirect();
             return;
         }
 
