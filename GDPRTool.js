@@ -43,6 +43,9 @@ const translations = {
         'alert.request.update.required': 'Existing value and new value are required for an update request.',
         'alert.confirm.delete': 'Are you sure you want to create a GDPR DELETE request? This operation is irreversible and will permanently erase the subject\'s data.',
         'alert.status.updated': 'Request status updated.',
+        'auth.required': 'Authentication with Genesys Cloud is required.',
+        'auth.button': 'Sign in with Genesys Cloud',
+        'auth.popup.blocked': 'Popup blocked by browser. Click the button below to sign in.',
         'button.select': 'Select',
         'button.refresh': 'Refresh Status',
         'status.pending': 'Pending',
@@ -125,6 +128,9 @@ const translations = {
         'alert.request.update.required': 'Valore esistente e nuovo valore sono obbligatori per una richiesta di rettifica.',
         'alert.confirm.delete': 'Sei sicuro di voler creare una richiesta GDPR DELETE? Questa operazione è irreversibile ed eliminerà permanentemente i dati del soggetto.',
         'alert.status.updated': 'Stato della richiesta aggiornato.',
+        'auth.required': 'È necessaria l\'autenticazione con Genesys Cloud.',
+        'auth.button': 'Accedi con Genesys Cloud',
+        'auth.popup.blocked': 'Popup bloccato dal browser. Clicca il pulsante qui sotto per accedere.',
         'button.select': 'Seleziona',
         'button.refresh': 'Aggiorna Stato',
         'status.pending': 'In Attesa',
@@ -261,6 +267,10 @@ async function apiCall(endpoint, options = {}) {
     });
 
     if (!response.ok) {
+        if (response.status === 401) {
+            clearStoredToken();
+            accessToken = null;
+        }
         let errorBody = {};
         try { errorBody = await response.json(); } catch (e) {}
         console.error('GDPR API error', response.status, errorBody);
@@ -605,15 +615,166 @@ function updateRequestsTable() {
     }).join('');
 }
 
+function getTokenStorageKey() {
+    return `gc_gdpr_token_${gcEnvironment}`;
+}
+
+function getStoredToken() {
+    try {
+        const raw = sessionStorage.getItem(getTokenStorageKey());
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.token && (!parsed.expiresAt || parsed.expiresAt > Date.now() + 60000)) {
+            return parsed.token;
+        }
+        sessionStorage.removeItem(getTokenStorageKey());
+    } catch (e) {}
+    return null;
+}
+
+function storeToken(token, expiresInSeconds) {
+    try {
+        const ttlMs = (Number(expiresInSeconds) || 3600) * 1000;
+        sessionStorage.setItem(getTokenStorageKey(), JSON.stringify({
+            token,
+            expiresAt: Date.now() + ttlMs
+        }));
+    } catch (e) {}
+}
+
+function clearStoredToken() {
+    try {
+        sessionStorage.removeItem(getTokenStorageKey());
+    } catch (e) {}
+}
+
+function buildAuthUrl() {
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    const authUrl = new URL(`https://login.${gcEnvironment}/oauth/authorize`);
+    authUrl.searchParams.set('response_type', 'token');
+    authUrl.searchParams.set('client_id', oauthClientId);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('state', 'gdpr-tool');
+    return authUrl;
+}
+
+let oauthMessageListenerAttached = false;
+
+function showIframeAuthPrompt(authUrl, popupBlocked = false) {
+    const overlay = document.getElementById('loadingOverlay');
+    overlay.classList.remove('hidden');
+    overlay.innerHTML = `
+        <div class="card" style="max-width: 420px; text-align: center; margin: 16px;">
+            <div style="font-size: 16px; font-weight: 600; margin-bottom: 10px;">${escapeHtml(t('app.title'))}</div>
+            <div style="color: var(--gc-text-secondary); margin-bottom: 16px;">
+                ${escapeHtml(popupBlocked ? t('auth.popup.blocked') : t('auth.required'))}
+            </div>
+            <button id="oauthSignInBtn" class="btn btn-primary">${escapeHtml(t('auth.button'))}</button>
+        </div>
+    `;
+    document.getElementById('oauthSignInBtn').addEventListener('click', () => {
+        startPopupAuth(authUrl);
+    });
+}
+
+function startPopupAuth(authUrl) {
+    if (!oauthMessageListenerAttached) {
+        oauthMessageListenerAttached = true;
+        window.addEventListener('message', async (event) => {
+            if (event.origin !== window.location.origin) return;
+            const data = event.data;
+            if (!data || data.type !== 'GC_OAUTH_RESULT') return;
+
+            if (data.error) {
+                showInitError(data.errorDescription || data.error);
+                return;
+            }
+            if (data.accessToken) {
+                accessToken = data.accessToken;
+                storeToken(data.accessToken, data.expiresIn);
+                try {
+                    await finishAppBootstrap();
+                } catch (err) {
+                    showInitError(err.message);
+                }
+            }
+        });
+    }
+
+    const popup = window.open(
+        authUrl.toString(),
+        'gc_gdpr_oauth',
+        'width=520,height=680,menubar=no,toolbar=no,location=yes,status=no'
+    );
+
+    if (!popup || popup.closed) {
+        showIframeAuthPrompt(authUrl, true);
+    }
+}
+
+function showInitError(message) {
+    const overlay = document.getElementById('loadingOverlay');
+    overlay.classList.remove('hidden');
+    overlay.innerHTML = `
+        <div style="text-align: center; padding: 16px;">
+            <div style="color: var(--gc-error); font-size: 18px; font-weight: 600; margin-bottom: 12px;">${escapeHtml(t('alert.error'))}</div>
+            <div style="color: var(--gc-text-secondary);">Failed to initialize app: ${escapeHtml(message)}</div>
+            <div style="margin-top: 16px; font-size: 12px; color: var(--gc-text-muted);">Please ensure the app has a valid OAuth Implicit client configured.</div>
+        </div>
+    `;
+}
+
+async function finishAppBootstrap() {
+    clientApp = new window.purecloud.apps.ClientApp({
+        pcEnvironment: gcEnvironment
+    });
+
+    await new Promise((resolve) => {
+        if (clientApp._initializing) {
+            clientApp.lifecycle.addLifecycleListener('bootstrap', () => resolve());
+        } else {
+            resolve();
+        }
+    });
+
+    if (!accessToken) {
+        throw new Error('Access token not available after implicit grant.');
+    }
+
+    document.getElementById('loadingOverlay').classList.add('hidden');
+    document.getElementById('app').classList.remove('hidden');
+
+    console.log('App initialized', { env: gcEnvironment, lang: currentLang });
+}
+
 async function initializeApp() {
     try {
         const url = new URL(window.location.href);
         const hash = url.hash || '';
         let tokenFromHash = null;
+        let expiresInFromHash = null;
+        let errorFromHash = null;
+        let errorDescFromHash = null;
 
         if (hash.startsWith('#')) {
             const params = new URLSearchParams(hash.substring(1));
             tokenFromHash = params.get('access_token');
+            expiresInFromHash = params.get('expires_in');
+            errorFromHash = params.get('error');
+            errorDescFromHash = params.get('error_description');
+        }
+
+        // If running inside the OAuth popup, pass result back to opener and close
+        if (window.opener && !window.opener.closed && (tokenFromHash || errorFromHash)) {
+            window.opener.postMessage({
+                type: 'GC_OAUTH_RESULT',
+                accessToken: tokenFromHash,
+                expiresIn: expiresInFromHash,
+                error: errorFromHash,
+                errorDescription: errorDescFromHash
+            }, window.location.origin);
+            window.close();
+            return;
         }
 
         const urlParams = url.searchParams;
@@ -635,52 +796,32 @@ async function initializeApp() {
         }
         setLanguage(currentLang);
 
-        if (!tokenFromHash && !accessToken) {
-            const redirectUri = `${window.location.origin}${window.location.pathname}`;
-            const authUrl = new URL(`https://login.${gcEnvironment}/oauth/authorize`);
-            authUrl.searchParams.set('response_type', 'token');
-            authUrl.searchParams.set('client_id', oauthClientId);
-            authUrl.searchParams.set('redirect_uri', redirectUri);
-            authUrl.searchParams.set('state', 'gdpr-tool');
+        if (tokenFromHash) {
+            accessToken = tokenFromHash;
+            storeToken(tokenFromHash, expiresInFromHash);
+            url.hash = '';
+            window.history.replaceState(null, document.title, url.toString());
+        } else if (!accessToken) {
+            accessToken = getStoredToken();
+        }
+
+        if (!accessToken) {
+            const authUrl = buildAuthUrl();
+            if (window.self !== window.top) {
+                // Inside Genesys Cloud iframe: login.mypurecloud.* blocks framing (frame-ancestors 'none'),
+                // so we authenticate via popup instead of redirecting the iframe.
+                showIframeAuthPrompt(authUrl, false);
+                startPopupAuth(authUrl);
+                return;
+            }
             window.location.href = authUrl.toString();
             return;
         }
 
-        if (tokenFromHash) {
-            accessToken = tokenFromHash;
-            url.hash = '';
-            window.history.replaceState(null, document.title, url.toString());
-        }
-
-        clientApp = new window.purecloud.apps.ClientApp({
-            pcEnvironment: gcEnvironment
-        });
-
-        await new Promise((resolve) => {
-            if (clientApp._initializing) {
-                clientApp.lifecycle.addLifecycleListener('bootstrap', () => resolve());
-            } else {
-                resolve();
-            }
-        });
-
-        if (!accessToken) {
-            throw new Error('Access token not available after implicit grant.');
-        }
-
-        document.getElementById('loadingOverlay').classList.add('hidden');
-        document.getElementById('app').classList.remove('hidden');
-
-        console.log('App initialized', { env: gcEnvironment, lang: currentLang });
+        await finishAppBootstrap();
     } catch (error) {
         console.error('Initialization error:', error);
-        document.getElementById('loadingOverlay').innerHTML = `
-            <div style="text-align: center;">
-                <div style="color: var(--gc-error); font-size: 18px; font-weight: 600; margin-bottom: 12px;">${escapeHtml(t('alert.error'))}</div>
-                <div style="color: var(--gc-text-secondary);">Failed to initialize app: ${escapeHtml(error.message)}</div>
-                <div style="margin-top: 16px; font-size: 12px; color: var(--gc-text-muted);">Please ensure the app has a valid OAuth Implicit client configured.</div>
-            </div>
-        `;
+        showInitError(error.message);
     }
 }
 
